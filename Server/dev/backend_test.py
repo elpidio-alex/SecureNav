@@ -27,6 +27,25 @@ def test():
     return response
 
 
+@app.post("/login")
+def login():
+    response = make_response("", 204)
+    response.set_cookie("session", "SESSION-SECRETE", httponly=True, path="/account")
+    return response
+
+
+@app.get("/account")
+def account():
+    return jsonify({"session": request.cookies.get("session")})
+
+
+@app.post("/account/logout")
+def logout():
+    response = make_response("", 204)
+    response.delete_cookie("session", path="/account")
+    return response
+
+
 @app.post("/echo")
 def echo():
     return request.get_data(), 200, {"Content-Type": "application/octet-stream"}

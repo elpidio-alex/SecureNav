@@ -15,9 +15,20 @@
   const running = new Map();
 
   async function getKey(force) {
-    const reply = await chrome.runtime.sendMessage({ type: 'GET_KEY', force });
-    if (!reply?.key) throw new Error(reply?.error ?? 'extension_unavailable');
-    return reply.key;
+    return (await ask({ type: 'GET_KEY', force })).key;
+  }
+
+  async function ask(message) {
+    const reply = await chrome.runtime.sendMessage(message);
+    if (!reply || reply.error) throw new Error(reply?.error ?? 'extension_unavailable');
+    return reply;
+  }
+
+  // Mêmes règles que le navigateur : pas de cookie sans `credentials: 'include'`
+  // quand la page et l'API ont des origines différentes.
+  function usesCookies({ credentials }) {
+    return credentials === 'include' ||
+      (credentials === 'same-origin' && self.origin === API_ORIGIN);
   }
 
   async function sendOnce(request, signal, force) {
@@ -25,6 +36,8 @@
     const publicKey = await importPublicKey(fromBase64(key.spki));
     const { pathname, search } = new URL(request.url);
     const meta = { m: request.method, p: pathname + search, h: request.headers };
+    const withCookies = usesCookies(request);
+    if (withCookies) meta.c = (await ask({ type: 'GET_COOKIES', path: pathname })).cookie;
     const { frame, responseKey } = await sealRequest(
       publicKey, key.kid, Date.now() + key.clockOffset, meta, request.body
     );
@@ -33,7 +46,7 @@
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream', 'X-SecureNav': '2' },
       body: frame,
-      credentials: request.credentials,
+      credentials: 'omit', // les cookies voyagent dans la trame chiffrée
       cache: 'no-store',
       redirect: 'error',
       keepalive: request.keepalive && frame.length < 60_000,
@@ -46,6 +59,9 @@
     const { meta: reply, body } = await openResponse(
       responseKey, new Uint8Array(await response.arrayBuffer())
     );
+    if (withCookies && reply.c?.length > 0) {
+      await ask({ type: 'SET_COOKIES', path: pathname, cookies: reply.c });
+    }
     return { status: reply.s, headers: reply.h, body };
   }
 

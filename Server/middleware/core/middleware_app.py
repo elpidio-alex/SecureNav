@@ -13,6 +13,7 @@ le tunnel. Un appel direct à l'API, donc en clair, est toujours refusé.
 
 import base64
 import hmac
+import json
 import threading
 import time
 from collections import Counter
@@ -37,6 +38,7 @@ from shared_crypto.exceptions import ProtocolError
 FRAME_TYPE = "application/octet-stream"
 FRAME_OVERHEAD = 128 * 1024  # métadonnées et en-tête de trame
 SECURITY_LOGS_PER_MINUTE = 60  # par adresse IP ; les compteurs restent exacts
+REPORTS_KEPT = 90
 ERROR_STATUS = {
     "rate_limited": 429,
     "overloaded": 503,
@@ -204,11 +206,12 @@ class MiddlewareApp:
             "X-Forwarded-Proto": "https" if self.settings.served_over_https else "http",
             "X-SecureNav-Forwarded": "true",
         })
-        cookies: list[str] = []
         try:
             answer = self._forwarder.forward(backend_request, body, context)
-            reply, content = {"s": answer.status, "h": answer.headers}, answer.body
-            cookies = answer.cookies
+            # Les cookies restent dans le tunnel : un proxy qui déchiffre HTTPS pourrait
+            # sinon les voler et fabriquer ses propres requêtes chiffrées.
+            reply = {"s": answer.status, "h": answer.headers, "c": answer.cookies}
+            content = answer.body
         except BackendError as e:
             self._count("backend_error")
             self.logs.error("RequestForwarder", "Backend en erreur", error=str(e))
@@ -216,8 +219,6 @@ class MiddlewareApp:
             content = b'{"error":"backend_unavailable"}'
 
         response = Response(protocol.seal_response(session, reply, content), mimetype=FRAME_TYPE)
-        for cookie in cookies:
-            response.headers.add("Set-Cookie", cookie)
         self._count("tunneled")
         self.logs.info(
             "MiddlewareApp",
@@ -257,6 +258,31 @@ class MiddlewareApp:
             "kid": self._keys.active_kid.hex(),
             "counters": counters,
         })
+
+    def start_periodic_analysis(self):
+        """Sans effet si ANALYSIS_INTERVAL_HOURS vaut 0."""
+        if self.settings.analysis_interval_hours:
+            threading.Thread(target=self._analyze_forever, daemon=True).start()
+
+    def _analyze_forever(self):
+        while True:
+            time.sleep(self.settings.analysis_interval_hours * 3600)
+            try:
+                self.write_report()
+            except (AILogSenderError, OSError) as e:
+                self.logs.error("AILogSender", "Analyse périodique en échec", error=str(e))
+
+    def write_report(self):
+        """Enregistre une analyse dans LOG_DIR/reports et garde les derniers rapports."""
+        with self._ai_lock:
+            report = self._ai.analyze()
+        folder = self.settings.log_dir / "reports"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / time.strftime("analyse-%Y%m%d-%H%M%S.json")
+        path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        for old in sorted(folder.glob("analyse-*.json"))[:-REPORTS_KEPT]:
+            old.unlink()
+        return path
 
     def _analyze(self) -> Response:
         denied = self._require_admin()

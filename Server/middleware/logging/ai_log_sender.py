@@ -1,5 +1,5 @@
 """
-Analyse des journaux, à la demande de l'administrateur.
+Analyse des journaux, à la demande ou à intervalle régulier.
 
 Par défaut l'analyse est locale. Avec AI_LOGS_ENABLED=true, les entrées sont
 envoyées à l'API Claude après remplacement des adresses IP par des pseudonymes.

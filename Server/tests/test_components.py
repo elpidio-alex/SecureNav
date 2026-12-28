@@ -1,5 +1,11 @@
+import json
+import ssl
+import sys
+from pathlib import Path
+
 import pytest
 from botocore.exceptions import ClientError
+from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
 import generate_keys
@@ -170,3 +176,27 @@ def test_rate_limiter_refills_and_penalizes():
     now[0] += 1
     assert limiter.allow("ip")
     assert not limiter.allow("ip")
+
+
+def test_periodic_report_is_written(make_client, tmp_path):
+    client = make_client(LOG_DIR=str(tmp_path / "journaux"), ANALYSIS_INTERVAL_HOURS="24")
+    client.http.get("/api/direct")
+    report = json.loads(client.app.write_report().read_text(encoding="utf-8"))
+    assert report["mode"] == "local"
+    assert report["events"] == {"cleartext_refused": 1}
+
+
+def test_demo_serves_only_the_page(tmp_path):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dev"))
+    import demo_https
+
+    authority, cert, key = demo_https.create_certificates("192.168.1.20", tmp_path)
+    ssl.create_default_context(cafile=str(authority))
+    ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key)
+    x509.load_pem_x509_certificate(cert.read_bytes()).verify_directly_issued_by(
+        x509.load_pem_x509_certificate(authority.read_bytes())
+    )
+    http = demo_https.page_app("https://192.168.1.20:8443/api").test_client()
+    assert "https://192.168.1.20:8443/api" in http.get("/").text
+    for path in ("/keys/private_key.pem", "/.env", "/certs/securenav.key"):
+        assert http.get(path).status_code == 404

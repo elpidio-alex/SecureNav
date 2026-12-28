@@ -126,6 +126,8 @@ class Stack:
             ],
         )
         self.context.set_default_timeout(15_000)
+        self.raw = []
+        self.context.on("request", self.raw.append)
         self.context.on("request", lambda r: self.requests.append(
             (r.method, r.url, r.post_data_buffer or b"")
         ))
@@ -199,6 +201,26 @@ def test_cookies_follow(stack):
       return (await (await fetch(api + '/api/test', { credentials: 'include' })).json()).cookie;
     }""")
     assert "demo=1" in cookie
+
+
+def test_session_cookie_never_leaves_the_tunnel(stack):
+    start = len(stack.raw)
+    result = stack.run("""async ([api]) => {
+      const call = (path, init) => fetch(api + '/api' + path, { credentials: 'include', ...init });
+      const session = async (init) => (await (await call('/account', init)).json()).session;
+      await call('/login', { method: 'POST' });
+      const logged = await session();
+      const without = await session({ credentials: 'same-origin' });
+      await call('/account/logout', { method: 'POST' });
+      return [logged, without, await session(), document.cookie];
+    }""")
+    assert result[:3] == ["SESSION-SECRETE", None, None]
+    assert "SESSION-SECRETE" not in result[3]
+    tunnels = [r for r in stack.raw[start:] if r.url.endswith("/tunnel")]
+    assert len(tunnels) == 5
+    for request in tunnels:
+        assert "cookie" not in request.all_headers()
+        assert "set-cookie" not in request.response().all_headers()
 
 
 def test_body_types(stack):

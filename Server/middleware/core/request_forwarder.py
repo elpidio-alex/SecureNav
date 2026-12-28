@@ -11,6 +11,8 @@ from shared_crypto.exceptions import ProtocolError
 
 METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,256}")
+_BAD_VALUE = re.compile(r"[^\t\x20-\x7e\x80-\xff]")
+_COOKIE_PATH = re.compile(r"(;\s*path\s*=\s*)(/[^;]*)", re.IGNORECASE)
 _TARGET = re.compile(r"/[\x21-\x5b\x5d-\x7e]*")  # ASCII visible, sans espace ni antislash
 
 HOP_BY_HOP = frozenset({
@@ -24,7 +26,7 @@ RESERVED = HOP_BY_HOP | {
 }
 RESERVED_PREFIXES = ("x-forwarded-", "x-securenav", "sec-", "proxy-")
 # Repris de la requête externe, où le navigateur garantit leur valeur.
-BROWSER_HEADERS = ("Cookie", "Origin", "Referer", "User-Agent", "Accept-Language")
+BROWSER_HEADERS = ("Origin", "Referer", "User-Agent", "Accept-Language")
 DROPPED_RESPONSE_HEADERS = HOP_BY_HOP | {
     "content-encoding", "content-length", "server", "set-cookie", "x-powered-by",
 }
@@ -70,6 +72,9 @@ def parse_meta(meta: dict, api_prefix: str) -> BackendRequest:
     if re.search(r"[\x00-\x1f\\]", decoded):
         raise ProtocolError("path_not_allowed")
 
+    cookie = meta.get("c", "")
+    if not isinstance(cookie, str) or len(cookie) > 16_384 or _BAD_VALUE.search(cookie):
+        raise ProtocolError("invalid_request")
     if not isinstance(headers, list) or len(headers) > 100:
         raise ProtocolError("invalid_request")
     accepted: dict[str, str] = {}
@@ -79,12 +84,15 @@ def parse_meta(meta: dict, api_prefix: str) -> BackendRequest:
         ):
             raise ProtocolError("invalid_request")
         name, value = item[0].lower(), item[1]
-        if not _HEADER_NAME.fullmatch(name) or re.search(r"[^\t\x20-\x7e\x80-\xff]", value):
+        if not _HEADER_NAME.fullmatch(name) or _BAD_VALUE.search(value):
             raise ProtocolError("invalid_request")
         # Beaucoup de backends confondent X_Forwarded_For et X-Forwarded-For : un nom
         # avec « _ » permettrait de falsifier un en-tête réservé.
         if "_" not in name and name not in RESERVED and not name.startswith(RESERVED_PREFIXES):
             accepted[name] = value
+
+    if cookie:
+        accepted["cookie"] = cookie  # lu dans le tunnel, jamais dans la requête externe
 
     stripped = target[len(api_prefix):]
     return BackendRequest(method, stripped if stripped.startswith("/") else "/" + stripped, accepted)
@@ -138,7 +146,10 @@ class RequestForwarder:
                     for name, value in response.headers.items()
                     if name.lower() not in DROPPED_RESPONSE_HEADERS
                 ],
-                cookies=response.headers.getlist("set-cookie"),
+                cookies=[
+                    _COOKIE_PATH.sub(self._public_cookie_path, cookie)
+                    for cookie in response.headers.getlist("set-cookie")
+                ],
                 body=data,
             )
             response.release_conn()
@@ -149,6 +160,10 @@ class RequestForwarder:
             # Une réponse lue en partie ne doit pas retourner dans le pool.
             if response is not None and response.connection is not None:
                 response.close()
+
+    def _public_cookie_path(self, match: re.Match) -> str:
+        path = match[2].strip()
+        return match[1] + (path if path == "/" else self._public_location(path))
 
     def _public_location(self, location: str) -> str:
         """Réécrit une redirection interne vers son adresse publique."""

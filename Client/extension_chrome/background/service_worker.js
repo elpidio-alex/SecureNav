@@ -1,7 +1,7 @@
 // Service worker : récupère, vérifie et met en cache la clé publique du
 // serveur. Le chiffrement a lieu dans content/bridge.js, car Chrome peut
 // arrêter ce processus à tout moment.
-importScripts('../config.js', '../crypto/protocol.js');
+importScripts('../config.js', '../crypto/protocol.js', 'cookie_jar.js');
 
 const { serverUrl, pageOrigins, pinnedKeys } = SECURENAV_CONFIG;
 const { VERSION, toHex, fromBase64, sha256 } = SecureNavProtocol;
@@ -68,10 +68,16 @@ function isAllowedSender(sender) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.type !== 'GET_KEY' || !isAllowedSender(sender)) return false;
-  getKey(message.force === true).then(
-    (key) => sendResponse({ key }),
-    (error) => sendResponse({ error: error.message })
-  );
+  if (!isAllowedSender(sender)) return false;
+  const handlers = {
+    GET_KEY: async () => ({ key: await getKey(message.force === true) }),
+    GET_COOKIES: async () => ({ cookie: await CookieJar.header(message.path) }),
+    SET_COOKIES: async () => {
+      await CookieJar.store(message.cookies, message.path);
+      return {};
+    }
+  };
+  if (!Object.hasOwn(handlers, message?.type)) return false;
+  handlers[message.type]().then(sendResponse, (error) => sendResponse({ error: error.message }));
   return true;
 });

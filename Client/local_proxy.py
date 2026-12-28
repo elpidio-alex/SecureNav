@@ -22,9 +22,9 @@ ROUTES = {
 }
 REQUEST_HEADERS = (
     "Accept-Language", "Access-Control-Request-Headers", "Access-Control-Request-Method",
-    "Cookie", "Origin", "Referer", "User-Agent", "X-SecureNav",
+    "Origin", "Referer", "User-Agent", "X-SecureNav",
 )
-RESPONSE_HEADERS = {"cache-control", "content-type", "set-cookie", "vary", "x-content-type-options"}
+RESPONSE_HEADERS = {"cache-control", "content-type", "vary", "x-content-type-options"}
 MAX_BODY = 64 * 2**20
 
 

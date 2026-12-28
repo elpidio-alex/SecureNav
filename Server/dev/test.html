@@ -9,10 +9,11 @@
   <button id="test">Tester le chiffrement</button>
   <pre id="result">En attente…</pre>
   <script>
+    const API = 'http://localhost:8080/api';
     document.getElementById('test').addEventListener('click', async () => {
       const result = document.getElementById('result');
       try {
-        const response = await fetch('http://localhost:8080/api/test?source=page', {
+        const response = await fetch(API + '/test?source=page', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ message: 'Bonjour SecureNav' })

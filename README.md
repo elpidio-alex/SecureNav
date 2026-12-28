@@ -6,8 +6,13 @@ SecureNav chiffre les échanges entre une application web et son API, **en plus
 de HTTPS**. Une extension Chrome chiffre chaque appel dans le navigateur ; un
 middleware le déchiffre sur le serveur, juste devant l'API.
 
-Même un équipement qui déchiffre HTTPS (proxy d'inspection, répartiteur de
-charge) ne voit ni les données, ni l'URL, ni les en-têtes de l'application.
+Un équipement qui déchiffre HTTPS pour **observer** le trafic (proxy d'inspection,
+répartiteur de charge) ne voit ni les données, ni l'URL, ni les en-têtes, ni les
+cookies de l'API.
+
+SecureNav protège les **appels à l'API**, pas le chargement des pages. Il ne
+protège donc pas d'un proxy malveillant qui **modifierait** la page elle-même
+([limites](docs/SECURITE.md#limites-connues)).
 
 > Projet académique — iPNet, PPE 300, Promo 2025.
 > Avant un usage sur des données sensibles, faites auditer le projet par un tiers.
@@ -92,6 +97,48 @@ chiffrement**. La réponse du backend s'affiche. Dans les outils de développeme
 (F12, onglet Réseau), le seul appel visible va vers `/securenav/tunnel` et son
 contenu est illisible.
 
+### Démonstration sur deux machines
+
+Pour montrer SecureNav entre un serveur et un poste, sans certificat
+d'entreprise. Exemple avec un serveur en `192.168.1.20`.
+
+**Sur le serveur**, dans `Server`, après l'étape 1 ci-dessus :
+
+```powershell
+venv\Scripts\python dev\demo_https.py 192.168.1.20
+```
+
+Laissez-le tourner : il sert la page de test et le backend, et crée un
+certificat valable 30 jours dans `certs\`. Remplacez le contenu de `.env` par :
+
+```ini
+MIDDLEWARE_HOST=0.0.0.0
+TLS_CERT_FILE=certs/securenav.crt
+TLS_KEY_FILE=certs/securenav.key
+ALLOWED_ORIGINS=https://192.168.1.20:5500
+BACKEND_URL=http://127.0.0.1:3000
+```
+
+Dans un second terminal, lancez `venv\Scripts\python run_middleware.py`, puis
+ouvrez les ports 8443 et 5500 aux seuls postes de la démonstration.
+
+**Sur le poste**, copiez `certs\demo-ca.crt` (et rien d'autre de ce dossier), puis
+approuvez-le pour votre compte :
+
+```powershell
+certutil -user -addstore Root demo-ca.crt
+```
+
+Générez l'extension avec `--server-url https://192.168.1.20:8443`,
+`--page-origin https://192.168.1.20:5500` et `--pin EMPREINTE`, chargez-la, puis
+ouvrez <https://192.168.1.20:5500>.
+
+**Après la démonstration**, retirez l'autorité du poste et fermez les ports :
+
+```powershell
+certutil -user -delstore Root "SecureNav - autorite de demonstration"
+```
+
 ## 3. Préparer la production
 
 ### Ce qu'il faut réunir
@@ -114,8 +161,11 @@ Remplacez ces exemples par vos valeurs dans toutes les commandes.
   `127.0.0.1`, ou bloquez les autres accès au pare-feu. Sinon, il suffit de
   l'appeler directement pour contourner SecureNav. Si elle est sur une autre
   machine, elle doit être en `https://`.
-- **L'application et SecureNav doivent partager le même domaine parent** (ici
-  `exemple.com`) si l'API utilise des cookies. Sinon, Chrome peut les bloquer.
+- **La session doit être ouverte à travers SecureNav** si l'API utilise des
+  cookies : la connexion se fait par un appel `fetch` à l'API. L'extension garde
+  ces cookies hors de portée du réseau. Un cookie posé autrement (page de
+  connexion classique, SSO par redirection) n'est **pas** transmis à l'API ;
+  utilisez alors un jeton dans l'en-tête `Authorization`.
 
 Pour Python, cochez **Install Python for all users** dans l'installeur : le
 service tourne sous un compte qui n'a pas accès aux profils utilisateurs.
@@ -246,7 +296,10 @@ await fetch('https://securenav.exemple.com:8443/api/clients?id=7', {
 });
 ```
 
-Le backend n'a rien à changer. Il reçoit l'adresse IP de l'utilisateur dans
+Les cookies de l'API restent dans la mémoire de l'extension : les pages ne peuvent
+pas les lire et ils disparaissent à la fermeture de Chrome.
+
+Le backend n'a rien d'autre à changer. Il reçoit l'adresse IP de l'utilisateur dans
 `X-Forwarded-For`, et reste responsable de l'authentification.
 
 **Non pris en charge :** formulaires HTML envoyés directement à l'API, WebSocket,
@@ -275,7 +328,7 @@ Chargez `Client\dist\securenav` dans `chrome://extensions`, comme pour
 
 ### Déployer sur tous les postes
 
-1. Envoyez `Client\dist\securenav-2.0.0.zip` au
+1. Envoyez `Client\dist\securenav-2.1.0.zip` au
    [Chrome Web Store](https://chrome.google.com/webstore/devconsole), avec une
    visibilité **privée**, limitée à votre organisation.
 2. Une fois l'extension validée, copiez son identifiant (32 lettres).
@@ -328,6 +381,7 @@ Tous les réglages sont dans `Server\.env`. Le modèle
 | `ADMIN_TOKEN` | – | Active les pages d'administration (32 caractères au moins) |
 | `LOG_DIR`, `LOG_LEVEL` | `logs`, `INFO` | Journaux |
 | `AI_LOGS_ENABLED` | `false` | Envoie des journaux à l'API Claude pour analyse |
+| `ANALYSIS_INTERVAL_HOURS` | `0` | Rapport d'analyse régulier dans `logs\reports` ; `0` : à la demande |
 
 **Derrière IIS ou nginx sur le même serveur :** retirez les deux lignes `TLS_…`,
 puis ajoutez `MIDDLEWARE_HOST=127.0.0.1`, `TLS_TERMINATED_UPSTREAM=true` et
@@ -355,7 +409,7 @@ son menu.
 | `rate_limited` | Augmentez `RATE_LIMIT_PER_MINUTE` si les postes partagent une adresse IP |
 | `backend_unavailable` (502) | API arrêtée ou `BACKEND_URL` incorrect |
 | `extension_unavailable`, `context invalidated` | L'extension vient d'être mise à jour : rechargez la page |
-| L'utilisateur n'est pas reconnu | `credentials: 'include'` absent, ou domaines parents différents |
+| L'utilisateur n'est pas reconnu | `credentials: 'include'` absent, ou session ouverte hors de SecureNav ([explication](#deux-règles-à-respecter)) |
 
 Le détail est dans `logs\middleware.log`, au format JSON.
 

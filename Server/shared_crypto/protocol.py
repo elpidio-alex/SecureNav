@@ -11,6 +11,9 @@ Réponse : "SNR2" | iv (12) | chiffré
 Tout ce qui précède l'iv est authentifié (AAD). Le clair est toujours :
     len(meta) (u32) | meta JSON UTF-8 | corps brut
 
+Métadonnées de requête : m méthode, p chemin, h en-têtes, c cookies.
+Métadonnées de réponse : s statut, h en-têtes, c liste de Set-Cookie.
+
 Implémentation jumelle : Client/extension_chrome/crypto/protocol.js
 """
 

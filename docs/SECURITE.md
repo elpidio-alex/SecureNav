@@ -9,7 +9,8 @@ trames est décrit dans `Server/shared_crypto/protocol.py`.
 
 | Menace | Protection |
 |---|---|
-| Lecture par un intermédiaire qui termine TLS | Contenu, URL et en-têtes chiffrés |
+| Lecture par un intermédiaire qui termine TLS | Contenu, URL, en-têtes et cookies chiffrés |
+| Vol de session par cet intermédiaire | Cookies transportés dans le tunnel, gardés en mémoire par l'extension |
 | Modification d'une requête ou d'une réponse | Authentification AES-GCM |
 | Rejeu | Horodatage authentifié et identifiant à usage unique |
 | Substitution de la clé du serveur | TLS et empreinte épinglée (`--pin`) |
@@ -23,6 +24,13 @@ trames est décrit dans `Server/shared_crypto/protocol.py`.
 
 ## Limites connues
 
+- **Un intermédiaire actif qui termine TLS n'est pas arrêté.** Il peut modifier la
+  page HTML ou son JavaScript, donc lire les données avant leur chiffrement.
+  SecureNav protège d'un équipement qui *observe*, pas d'un équipement qui
+  *attaque*. Un agent de sécurité installé sur le poste (EDR) voit aussi les
+  données.
+- **Seuls les appels à l'API sont chiffrés.** Les pages, images et scripts passent
+  par HTTPS ordinaire : n'y placez pas de données sensibles.
 - **L'authentification des utilisateurs reste au backend.** SecureNav protège le
   transport ; il ne prouve pas l'identité du client.
 - **Pas de confidentialité persistante** : qui vole la clé privée RSA peut
@@ -30,8 +38,11 @@ trames est décrit dans `Server/shared_crypto/protocol.py`.
   exportable réduit ce risque.
 - **Le poste et la page restent de confiance** : un script malveillant dans la
   page (XSS) ou un logiciel espion voit les données avant chiffrement.
-- **Visible malgré tout** : la taille et l'heure des appels, les cookies (qui
-  suivent la requête HTTPS externe) et l'adresse du serveur.
+- **Visible malgré tout** : la taille et l'heure des appels, l'adresse du serveur
+  et les cookies que l'application pose elle-même, hors de l'API.
+- **Cookies de l'API** : toutes les pages autorisées dans l'extension partagent la
+  même session, et `SameSite` ne s'applique pas. N'autorisez que des applications
+  de confiance.
 - **Non pris en charge, donc refusés par le serveur** : formulaires HTML envoyés
   directement à l'API, WebSocket, EventSource, XHR synchrone et appels depuis un
   Web Worker. Les réponses ne sont pas diffusées en continu.

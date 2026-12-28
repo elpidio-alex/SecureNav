@@ -78,8 +78,8 @@ class Client:
         base.update({k.replace("_", "-"): v for k, v in headers.items()})
         return self.http.post("/securenav/tunnel", data=frame, headers=base)
 
-    def call(self, method="POST", path="/api/test", body=b"", headers=(), **outer):
-        meta = {"m": method, "p": path, "h": [list(h) for h in headers]}
+    def call(self, method="POST", path="/api/test", body=b"", headers=(), cookie="", **outer):
+        meta = {"m": method, "p": path, "h": [list(h) for h in headers], "c": cookie}
         frame, keys = protocol.seal_request(self.public_key, meta, body)
         response = self.post(frame, **outer)
         if response.status_code != 200:

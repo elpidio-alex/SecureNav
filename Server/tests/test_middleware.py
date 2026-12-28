@@ -19,13 +19,14 @@ def test_full_round_trip(client, backend):
                            ("Set-Cookie", "b=2"), ("X-Custom", "oui")], b"secret du backend")
     response, reply, body = client.call(
         "PUT", "/api/clients/7?tri=nom&x=%C3%A9", b"\0corps\xff",
-        [("Authorization", "Bearer abc"), ("Content-Type", "image/png")], Cookie="session=42",
+        [("Authorization", "Bearer abc"), ("Content-Type", "image/png")], cookie="session=42",
     )
     assert (reply["s"], body) == (201, b"secret du backend")
     assert b"secret" not in response.data
     headers = {name.lower(): value for name, value in reply["h"]}
     assert headers["x-custom"] == "oui" and "set-cookie" not in headers
-    assert response.headers.getlist("Set-Cookie") == ["a=1", "b=2"]
+    assert reply["c"] == ["a=1", "b=2"]
+    assert "Set-Cookie" not in response.headers
 
     method, path, sent, received = backend.received[0]
     assert (method, path, received) == ("PUT", "/clients/7?tri=nom&x=%C3%A9", b"\0corps\xff")
@@ -47,6 +48,19 @@ def test_page_cannot_forge_reserved_headers(client, backend):
     assert sent["x-forwarded-for"] == "127.0.0.1" and sent["origin"] == ORIGIN
     assert "evil" not in str(sent) and "1.2.3.4" not in str(sent)
     assert sent["host"] != "evil" and sent["x-securenav-forwarded"] == "true"
+
+
+def test_stolen_outer_cookie_is_useless(client, backend):
+    """Un proxy qui déchiffre HTTPS ne peut pas rejouer une session dans sa propre trame."""
+    client.call(Cookie="session=VOLEE")
+    assert "VOLEE" not in str(backend.received)
+
+
+def test_cookie_paths_become_public(make_client, backend):
+    client = make_client(BACKEND_URL=backend.url + "/interne")
+    backend.reply = (200, [("Set-Cookie", "a=1; Path=/; HttpOnly"),
+                           ("Set-Cookie", "b=2; path=/interne/compte; Secure")], b"")
+    assert client.call()[1]["c"] == ["a=1; Path=/; HttpOnly", "b=2; path=/api/compte; Secure"]
 
 
 def test_replay_is_refused(client, backend):
@@ -101,6 +115,7 @@ def test_forbidden_paths(client, backend, path):
     {"m": "GET", "p": "http://evil/api/"}, {"m": "GET", "p": "/api/a b"},
     {"m": "GET", "p": "/api/x\r\nX: y"}, {"m": "GET", "p": "/api/x", "h": "non"},
     {"m": "GET", "p": "/api/x", "h": [["a", "b\r\nc: d"]]},
+    {"m": "GET", "p": "/api/x", "c": "a=1\r\nX: y"}, {"m": "GET", "p": "/api/x", "c": ["a=1"]},
     {"m": "GET", "p": "/api/x", "h": [["a b", "c"]]}, {"m": "GET", "p": "/api/x", "h": [["a"]]},
 ])
 def test_invalid_metadata(client, backend, meta):
@@ -207,7 +222,7 @@ def test_client_ip_behind_trusted_proxy(make_client, backend):
 
 def test_logs_contain_no_sensitive_data(client):
     client.call(path="/api/x?token=PARAMETRE", body=b"CORPS",
-                headers=[("Authorization", "ENTETE")], Cookie="s=COOKIE")
+                headers=[("Authorization", "ENTETE")], cookie="s=COOKIE")
     log = client.app.logs.path.read_text(encoding="utf-8")
     assert "Requête traitée" in log
     assert not any(word in log for word in ("PARAMETRE", "CORPS", "ENTETE", "COOKIE"))

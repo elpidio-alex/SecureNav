@@ -95,6 +95,7 @@ class Settings:
     ai_logs_enabled: bool
     anthropic_api_key: str
     ai_model: str
+    analysis_interval_hours: int
 
     @classmethod
     def load(cls, env: Mapping[str, str | None] | None = None) -> "Settings":
@@ -165,6 +166,7 @@ class Settings:
             ai_logs_enabled=flag("AI_LOGS_ENABLED"),
             anthropic_api_key=text("ANTHROPIC_API_KEY"),
             ai_model=text("AI_MODEL", "claude-opus-5-6"),
+            analysis_interval_hours=number("ANALYSIS_INTERVAL_HOURS", 0, 0, 720),
         )
         settings._validate()
         return settings

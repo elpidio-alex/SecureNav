@@ -61,6 +61,7 @@ class TLSConnection(Connection):
 def create_server(settings: Settings | None = None) -> Server:
     settings = settings or Settings.load()
     app = MiddlewareApp(settings)
+    app.start_periodic_analysis()
     server = Server(
         (settings.host, settings.port),
         app.flask,
