@@ -1,0 +1,44 @@
+# --- Secrets & config locale ---
+.env
+*.env
+!*.env.example
+
+# --- Clés RSA / KMS ---
+*.pem
+*.key
+keys/*.pem
+
+# --- Logs ---
+logs/*.log
+*/logs/*.log
+extension/logs/*.log
+*.log
+
+# --- Python ---
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+*.egg-info/
+build/
+dist/
+
+# --- Environnements virtuels ---
+venv/
+.venv/
+env/
+
+# --- Docker (retiré du projet) ---
+Dockerfile
+docker-compose.yml
+
+# --- OS / éditeurs ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# --- Divers ---
+service_log.txt
