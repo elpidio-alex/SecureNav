@@ -1,48 +1,71 @@
 # SecureNav
 
-Extension Chrome B2B qui chiffre le trafic HTTP entre le navigateur et le serveur
-via AES-256-CBC + RSA-2048-OAEP (chiffrement applicatif au-dessus de HTTPS).
+Extension Chrome et middleware Python qui chiffrent de bout en bout les appels
+d'une application web à son API, **en plus de HTTPS** : AES-256-GCM pour les
+données, RSA-OAEP pour l'échange de clé.
 
 > Projet académique — iPNet, PPE 300, Promo 2025.
 
-## Structure du repo
-
 ```
-securenav/
-├── client/     # Code exécuté sur le PC employé (extension Chrome + proxy local)
-└── serveur/    # Code exécuté sur le Windows Server (middleware + backend)
+Page web ──► extension Chrome ═══ tunnel chiffré ═══► middleware ──► backend
+             chiffre / déchiffre        HTTPS          déchiffre / rechiffre
 ```
 
-## Documentation
+L'URL, la méthode, les en-têtes et le corps de chaque appel sont chiffrés, dans
+les deux sens. Seuls les appels à l'API configurée sont concernés : les autres
+sites ne sont jamais touchés. Si le chiffrement est impossible, l'appel échoue ;
+il n'est **jamais** renvoyé en clair, et le serveur refuse tout appel en clair.
 
-Le manuel de déploiement complet (architecture, prérequis, configuration
-des tâches planifiées Windows, tests du pipeline) est fourni séparément
-et n'est pas versionné ici (voir avec l'auteur du repo).
+## Contenu
 
-## Configuration requise avant utilisation
+| Dossier | Rôle |
+|---|---|
+| `Client/extension_chrome/` | Sources de l'extension (Manifest V3) |
+| `Client/build_extension.py` | Prépare l'extension pour une entreprise |
+| `Client/local_proxy.py` | Relais local facultatif |
+| `Server/` | Middleware, service Windows et tests |
+| `e2e/` | Tests dans un vrai navigateur |
+| `docs/` | [Déploiement](docs/DEPLOIEMENT.md) et [sécurité](docs/SECURITE.md) |
 
-Ce repo ne contient **ni clés RSA, ni fichiers `.env` réels, ni logs**
-pour des raisons de sécurité, même en dépôt privé.
+## Essai sur une machine
 
-1. Copier `client/.env.example` → `client/.env` et `serveur/.env.example` → `serveur/.env`,
-   puis renseigner les valeurs réelles (IP serveur, chemins, etc.).
-2. Générer une nouvelle paire de clés RSA-2048 pour chaque déploiement
-   (ne jamais réutiliser une paire de clés d'un environnement à un autre) :
+Python 3.11 ou plus récent est nécessaire.
 
-   ```bash
-   python -c "from shared_crypto.rsa_handler import generate_keypair; generate_keypair()"
-   ```
-   ou via le script fourni dans `middleware/kms/` selon la version.
+```powershell
+cd Server
+python -m venv venv
+venv\Scripts\pip install -r requirements.txt
+copy .env.development.example .env
+venv\Scripts\python generate_keys.py
+```
 
-3. Placer les clés générées dans `client/keys/` et `serveur/keys/`
-   (ce dossier est ignoré par Git, `.gitkeep` conservé uniquement pour la structure).
+Lancez ensuite, depuis `Server`, chacun dans son terminal :
 
-## Stack technique
+```powershell
+venv\Scripts\python dev\backend_test.py
+venv\Scripts\python run_middleware.py
+venv\Scripts\python ..\Client\local_proxy.py
+```
 
-- Python 3.14, Flask, flask-cors, cryptography, python-dotenv, pytest, pywin32
-- JavaScript ES6 modules, Web Crypto API
-- Chrome Manifest V3, content scripts dual-world
+Préparez l'extension :
 
-## Licence / usage
+```powershell
+venv\Scripts\python ..\Client\build_extension.py --server-url http://localhost:8080 --page-origin http://localhost:3000
+```
+
+Dans `chrome://extensions`, activez le mode développeur, chargez
+`Client/dist/securenav`, puis ouvrez <http://localhost:3000>.
+
+## Tests
+
+```powershell
+cd Server
+venv\Scripts\pip install -r requirements-dev.txt
+venv\Scripts\playwright install chromium
+venv\Scripts\python -m pytest tests
+venv\Scripts\python -m pytest ..\e2e
+```
+
+## Licence
 
 Projet académique — usage interne, ne pas redistribuer sans autorisation.

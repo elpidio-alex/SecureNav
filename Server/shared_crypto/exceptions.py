@@ -1,27 +1,12 @@
-# =============================================================================
-# exceptions.py — Exceptions personnalisées du module shared_crypto
-# =============================================================================
+"""Exceptions du protocole SecureNav."""
 
-class CryptoBaseError(Exception):
-    """Classe mère de toutes les exceptions cryptographiques de SecureNav."""
-    pass
 
-class AESError(CryptoBaseError):
-    """Levée quand une opération AES échoue."""
-    pass
+class ProtocolError(Exception):
+    """
+    Trame refusée. `code` est le seul détail renvoyé au client : il ne doit
+    jamais révéler à quelle étape le déchiffrement a échoué.
+    """
 
-class RSAError(CryptoBaseError):
-    """Levée quand une opération RSA échoue."""
-    pass
-
-class KeyError(CryptoBaseError):
-    """Levée quand la gestion des clés échoue."""
-    pass
-
-class DecryptionError(CryptoBaseError):
-    """Levée spécifiquement lors d'un échec de déchiffrement."""
-    pass
-
-class HybridCipherError(CryptoBaseError):
-    """Levée quand le pipeline hybride AES+RSA échoue globalement."""
-    pass
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code

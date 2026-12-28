@@ -1,175 +1,213 @@
-# =============================================================================
-# settings.py — Configuration centralisée du middleware SecureNav
-#
-# Charge toutes les variables d'environnement depuis le fichier .env
-# et les expose via la classe Settings.
-#
-# L'admin système remplit le fichier .env lors du déploiement.
-# En phase de test, on utilise .env.example comme base.
-#
-# Hiérarchie de configuration :
-#   1. Variables d'environnement système (priorité maximale)
-#   2. Fichier .env (déploiement)
-#   3. Valeurs par défaut dans DEFAULT_SETTINGS (fallback)
-# =============================================================================
+"""
+Configuration du middleware : variables d'environnement, puis Server/.env.
 
+Le mode par défaut est `production`, qui refuse de démarrer sur une
+configuration dangereuse. `APP_ENV=development` assouplit ces contrôles.
+"""
+
+import ipaddress
 import os
-from dotenv import load_dotenv
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
 
-# Chargement du fichier .env depuis la racine du projet
-load_dotenv()
+from dotenv import dotenv_values
 
-# Valeurs par défaut — suffisantes pour tourner en test local
-DEFAULT_SETTINGS = {
-
-    # ── Serveur middleware ────────────────────────────────────────────────
-    # Port d'écoute du middleware
-    "MIDDLEWARE_HOST": "0.0.0.0",
-    "MIDDLEWARE_PORT": "8443",
-
-    # ── Backend applicatif ────────────────────────────────────────────────
-    # Le serveur applicatif derrière le middleware (ton app Flask, Django...)
-    "BACKEND_URL": "http://localhost:3000",
-
-    # ── Clés RSA ──────────────────────────────────────────────────────────
-    # En test local : chemin vers les fichiers PEM générés localement
-    # En production : ces valeurs sont ignorées, on utilise AWS KMS
-    "RSA_PRIVATE_KEY_PATH": "./keys/private_key.pem",
-    "RSA_PUBLIC_KEY_PATH":  "./keys/public_key.pem",
-
-    # ── AWS KMS (production uniquement) ───────────────────────────────────
-    "AWS_REGION":       "us-east-1",
-    "AWS_KMS_KEY_ID":   "",   # ARN de la clé KMS — vide en test local
-    "AWS_ACCESS_KEY_ID":     "",
-    "AWS_SECRET_ACCESS_KEY": "",
-
-    # ── Logs ──────────────────────────────────────────────────────────────
-    "LOG_DIR":          "./logs",
-    "LOG_LEVEL":        "DEBUG",
-    "LOG_MAX_BYTES":    "10485760",   # 10 MB par fichier
-    "LOG_BACKUP_COUNT": "5",          # 5 fichiers de backup max
-
-    # ── Analyse IA (Claude API) ───────────────────────────────────────────
-    # false en phase de test → logs écrits localement
-    # true en production  → logs envoyés à Claude pour analyse
-    "AI_LOGS_ENABLED":  "false",
-    "ANTHROPIC_API_KEY": "",
-    "AI_MODEL":         "claude-sonnet-4-20250514",
-    "AI_MAX_TOKENS":    "1000",
-
-    # ── Mode de fonctionnement ────────────────────────────────────────────
-    # local    → clés RSA depuis fichiers PEM locaux (phase de test)
-    # aws      → clés RSA depuis AWS KMS (production)
-    "KMS_MODE": "local",
-
-    # true = logs détaillés, SSL non vérifié, etc.
-    "DEBUG_MODE": "true",
-}
+BASE_DIR = Path(__file__).resolve().parents[2]
 
 
 class SettingsError(Exception):
-    """Levée quand une variable de configuration critique est manquante."""
-    pass
+    """Configuration absente, invalide ou dangereuse."""
 
 
+def is_loopback(host: str | None) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host or "").is_loopback
+    except ValueError:
+        return False
+
+
+def _origin(value: str) -> str:
+    parts = urlsplit(value)
+    if parts.scheme not in ("http", "https") or not parts.hostname or value != (
+        f"{parts.scheme}://{parts.netloc}"
+    ):
+        raise SettingsError(
+            f"ALLOWED_ORIGINS : '{value}' invalide (attendu : https://hote[:port], sans chemin)"
+        )
+    return value
+
+
+@dataclass(frozen=True)
 class Settings:
-    """
-    Charge et expose la configuration du middleware SecureNav.
+    production: bool
+    host: str
+    port: int
+    threads: int
+    tls_cert_file: Path | None
+    tls_key_file: Path | None
+    tls_terminated_upstream: bool
+    backend_url: str
+    backend_ca_file: Path | None
+    backend_timeout: int
+    api_prefix: str
+    allowed_origins: frozenset[str]
+    trusted_proxies: frozenset[str]
+    kms_mode: str
+    private_key_path: Path
+    private_key_passphrase: str
+    previous_private_key_path: Path | None
+    aws_region: str
+    aws_kms_key_id: str
+    aws_previous_kms_key_id: str
+    max_body_bytes: int
+    max_response_bytes: int
+    max_clock_skew: int
+    rate_limit_per_minute: int
+    admin_token: str
+    log_dir: Path
+    log_level: str
+    log_max_bytes: int
+    log_backup_count: int
+    ai_logs_enabled: bool
+    anthropic_api_key: str
+    ai_model: str
 
-    Lit les variables depuis l'environnement système ou le fichier .env,
-    avec fallback sur DEFAULT_SETTINGS.
+    @classmethod
+    def load(cls, env: Mapping[str, str | None] | None = None) -> "Settings":
+        if env is None:
+            env = {**dotenv_values(BASE_DIR / ".env"), **os.environ}
 
-    Toutes les méthodes sont statiques — on n'instancie pas Settings,
-    on appelle directement Settings.get() ou Settings.get_int().
+        def text(key: str, default: str = "") -> str:
+            return (env.get(key) or default).strip()
 
-    Utilisation :
-        port = Settings.get_int("MIDDLEWARE_PORT")
-        api_key = Settings.get("ANTHROPIC_API_KEY")
-    """
+        def number(key: str, default: int, low: int, high: int) -> int:
+            raw = text(key, str(default))
+            try:
+                value = int(raw)
+            except ValueError:
+                raise SettingsError(f"{key} doit être un entier, reçu : '{raw}'") from None
+            if not low <= value <= high:
+                raise SettingsError(f"{key} doit être compris entre {low} et {high}")
+            return value
 
-    @staticmethod
-    def get(key: str, required: bool = False) -> str:
-        """
-        Récupère une variable de configuration sous forme de string.
+        def flag(key: str) -> bool:
+            raw = text(key, "false").lower()
+            if raw not in ("true", "false"):
+                raise SettingsError(f"{key} doit valoir true ou false, reçu : '{raw}'")
+            return raw == "true"
 
-        Paramètres :
-            key      (str)  : nom de la variable.
-            required (bool) : si True, lève une exception si la valeur est vide.
+        def path(key: str, default: str = "") -> Path | None:
+            raw = text(key, default)
+            return (BASE_DIR / raw).resolve() if raw else None
 
-        Retourne :
-            str : valeur de la variable.
+        def items(key: str) -> list[str]:
+            return [item.strip() for item in text(key).split(",") if item.strip()]
 
-        Lève :
-            SettingsError : si required=True et la valeur est vide.
-        """
-        value = os.environ.get(key, DEFAULT_SETTINGS.get(key, ""))
+        app_env = text("APP_ENV", "production").lower()
+        if app_env not in ("production", "development"):
+            raise SettingsError("APP_ENV doit valoir production ou development")
 
-        if required and not value:
-            raise SettingsError(
-                f"Variable de configuration requise manquante : '{key}'\n"
-                f"Ajoutez-la dans votre fichier .env"
-            )
-        return value
+        settings = cls(
+            production=app_env == "production",
+            host=text("MIDDLEWARE_HOST", "127.0.0.1"),
+            port=number("MIDDLEWARE_PORT", 8443, 1, 65535),
+            threads=number("MIDDLEWARE_THREADS", 30, 1, 500),
+            tls_cert_file=path("TLS_CERT_FILE"),
+            tls_key_file=path("TLS_KEY_FILE"),
+            tls_terminated_upstream=flag("TLS_TERMINATED_UPSTREAM"),
+            # 127.0.0.1 et non localhost : Windows essaie d'abord ::1 et perd 2 s par requête.
+            backend_url=text("BACKEND_URL", "http://127.0.0.1:3000").rstrip("/"),
+            backend_ca_file=path("BACKEND_CA_FILE"),
+            backend_timeout=number("BACKEND_TIMEOUT", 30, 1, 600),
+            api_prefix="/" + text("API_PREFIX", "/api").strip("/"),
+            allowed_origins=frozenset(_origin(o) for o in items("ALLOWED_ORIGINS")),
+            trusted_proxies=frozenset(items("TRUSTED_PROXIES")),
+            kms_mode=text("KMS_MODE", "local").lower(),
+            private_key_path=path("RSA_PRIVATE_KEY_PATH", "keys/private_key.pem"),
+            private_key_passphrase=text("RSA_PRIVATE_KEY_PASSPHRASE"),
+            previous_private_key_path=path("RSA_PREVIOUS_PRIVATE_KEY_PATH"),
+            aws_region=text("AWS_REGION"),
+            aws_kms_key_id=text("AWS_KMS_KEY_ID"),
+            aws_previous_kms_key_id=text("AWS_PREVIOUS_KMS_KEY_ID"),
+            max_body_bytes=number("MAX_BODY_BYTES", 10 * 2**20, 1024, 2**30),
+            max_response_bytes=number("MAX_RESPONSE_BYTES", 50 * 2**20, 1024, 2**30),
+            max_clock_skew=number("MAX_CLOCK_SKEW", 60, 5, 600),
+            rate_limit_per_minute=number("RATE_LIMIT_PER_MINUTE", 600, 1, 1_000_000),
+            admin_token=text("ADMIN_TOKEN"),
+            log_dir=path("LOG_DIR", "logs"),
+            log_level=text("LOG_LEVEL", "INFO").upper(),
+            log_max_bytes=number("LOG_MAX_BYTES", 10 * 2**20, 1024, 2**30),
+            log_backup_count=number("LOG_BACKUP_COUNT", 5, 1, 1000),
+            ai_logs_enabled=flag("AI_LOGS_ENABLED"),
+            anthropic_api_key=text("ANTHROPIC_API_KEY"),
+            ai_model=text("AI_MODEL", "claude-opus-5-6"),
+        )
+        settings._validate()
+        return settings
 
-    @staticmethod
-    def get_int(key: str, required: bool = False) -> int:
-        """
-        Récupère une variable de configuration sous forme d'entier.
+    @property
+    def tls_enabled(self) -> bool:
+        return self.tls_cert_file is not None
 
-        Lève :
-            SettingsError : si la valeur ne peut pas être convertie en int.
-        """
-        value = Settings.get(key, required)
-        try:
-            return int(value)
-        except ValueError:
-            raise SettingsError(
-                f"La variable '{key}' doit être un entier, reçu : '{value}'"
-            )
+    @property
+    def served_over_https(self) -> bool:
+        return self.tls_enabled or self.tls_terminated_upstream
 
-    @staticmethod
-    def get_bool(key: str) -> bool:
-        """
-        Récupère une variable de configuration sous forme de booléen.
-        Valeurs acceptées pour True : 'true', '1', 'yes', 'on' (insensible à la casse).
+    def _validate(self):
+        errors = []
+        backend = urlsplit(self.backend_url)
+        if backend.scheme not in ("http", "https") or not backend.hostname:
+            errors.append("BACKEND_URL doit être une URL http(s)")
+        if backend.query or backend.fragment or backend.username:
+            errors.append("BACKEND_URL ne doit contenir ni identifiants, ni paramètres")
+        if self.api_prefix in ("/", "/securenav"):
+            errors.append("API_PREFIX ne peut valoir ni / ni /securenav")
+        if self.kms_mode not in ("local", "aws"):
+            errors.append("KMS_MODE doit valoir local ou aws")
+        if self.kms_mode == "aws" and not self.aws_kms_key_id:
+            errors.append("AWS_KMS_KEY_ID est requis avec KMS_MODE=aws")
+        if self.log_level not in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
+            errors.append("LOG_LEVEL est invalide")
+        if self.admin_token and len(self.admin_token) < 32:
+            errors.append("ADMIN_TOKEN doit faire au moins 32 caractères")
+        if self.ai_logs_enabled and not self.anthropic_api_key:
+            errors.append("ANTHROPIC_API_KEY est requis avec AI_LOGS_ENABLED=true")
+        if bool(self.tls_cert_file) != bool(self.tls_key_file):
+            errors.append("TLS_CERT_FILE et TLS_KEY_FILE vont ensemble")
+        for file in (self.tls_cert_file, self.tls_key_file, self.backend_ca_file):
+            if file and not file.is_file():
+                errors.append(f"Fichier introuvable : {file}")
 
-        Retourne :
-            bool : True ou False.
-        """
-        value = Settings.get(key)
-        return value.strip().lower() in ('true', '1', 'yes', 'on')
+        if self.production:
+            if not self.served_over_https:
+                errors.append(
+                    "TLS obligatoire en production : TLS_CERT_FILE + TLS_KEY_FILE, "
+                    "ou TLS_TERMINATED_UPSTREAM=true derrière un reverse proxy local"
+                )
+            if self.tls_terminated_upstream and not self.tls_enabled and not is_loopback(self.host):
+                errors.append("TLS_TERMINATED_UPSTREAM impose MIDDLEWARE_HOST=127.0.0.1")
+            if not self.allowed_origins:
+                errors.append("ALLOWED_ORIGINS est obligatoire en production")
+            if any(not o.startswith("https://") for o in self.allowed_origins):
+                errors.append("ALLOWED_ORIGINS n'accepte que https:// en production")
+            if backend.scheme == "http" and not is_loopback(backend.hostname):
+                errors.append("BACKEND_URL distant : https:// obligatoire en production")
+        if errors:
+            raise SettingsError("Configuration refusée :\n  - " + "\n  - ".join(errors))
 
-    @staticmethod
-    def is_debug() -> bool:
-        """Retourne True si le mode debug est activé."""
-        return Settings.get_bool("DEBUG_MODE")
-
-    @staticmethod
-    def is_aws_mode() -> bool:
-        """Retourne True si on utilise AWS KMS (production)."""
-        return Settings.get("KMS_MODE").strip().lower() == "aws"
-
-    @staticmethod
-    def is_ai_enabled() -> bool:
-        """Retourne True si l'analyse IA des logs est activée."""
-        return Settings.get_bool("AI_LOGS_ENABLED")
-
-    @staticmethod
-    def summary() -> dict:
-        """
-        Retourne un résumé de la configuration courante.
-        Utile au démarrage pour logger l'état de la configuration.
-        Ne retourne JAMAIS les valeurs sensibles (clés API, secrets).
-
-        Retourne :
-            dict : configuration non sensible.
-        """
+    def summary(self) -> dict:
+        """Résumé journalisable, sans aucun secret."""
         return {
-            "host":           Settings.get("MIDDLEWARE_HOST"),
-            "port":           Settings.get("MIDDLEWARE_PORT"),
-            "backend_url":    Settings.get("BACKEND_URL"),
-            "kms_mode":       Settings.get("KMS_MODE"),
-            "ai_logs":        Settings.get("AI_LOGS_ENABLED"),
-            "debug":          Settings.get("DEBUG_MODE"),
-            "log_dir":        Settings.get("LOG_DIR"),
+            "env": "production" if self.production else "development",
+            "listen": f"{self.host}:{self.port}",
+            "tls": self.tls_enabled,
+            "backend_url": self.backend_url,
+            "kms_mode": self.kms_mode,
+            "allowed_origins": sorted(self.allowed_origins),
+            "admin_api": bool(self.admin_token),
+            "ai_logs": self.ai_logs_enabled,
         }

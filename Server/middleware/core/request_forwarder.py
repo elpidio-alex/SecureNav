@@ -1,190 +1,160 @@
-# =============================================================================
-# request_forwarder.py — Transmission des requêtes au backend applicatif
-#
-# RequestForwarder prend les requêtes déchiffrées par Decryptor
-# et les transmet au backend applicatif (ton app Flask, Django, etc.)
-# comme si elles n'avaient jamais été chiffrées.
-#
-# Le backend ne sait pas que le middleware existe —
-# il reçoit des requêtes HTTP normales et répond normalement.
-#
-# Flux complet :
-#   Extension (chiffré) → Middleware → Decryptor (clair)
-#   → RequestForwarder → Backend (clair)
-#   → RequestForwarder reçoit réponse → Encryptor (chiffré)
-#   → Extension (déchiffre et affiche)
-# =============================================================================
+"""Transmission des requêtes déchiffrées au backend applicatif."""
 
-import json
-import time
-import urllib.request
-import urllib.error
-from urllib.parse import urljoin
+import re
+from dataclasses import dataclass
+from urllib.parse import unquote, urlsplit
+
+import urllib3
 
 from middleware.config.settings import Settings
-from middleware.logging.log_manager import LogManager
+from shared_crypto.exceptions import ProtocolError
+
+METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
+_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,256}")
+_TARGET = re.compile(r"/[\x21-\x5b\x5d-\x7e]*")  # ASCII visible, sans espace ni antislash
+
+HOP_BY_HOP = frozenset({
+    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+    "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade",
+})
+# Fixés par le navigateur ou par le middleware : jamais acceptés depuis la page.
+RESERVED = HOP_BY_HOP | {
+    "accept-encoding", "content-length", "cookie", "expect", "forwarded", "host",
+    "origin", "referer", "user-agent", "via", "x-real-ip",
+}
+RESERVED_PREFIXES = ("x-forwarded-", "x-securenav", "sec-", "proxy-")
+# Repris de la requête externe, où le navigateur garantit leur valeur.
+BROWSER_HEADERS = ("Cookie", "Origin", "Referer", "User-Agent", "Accept-Language")
+DROPPED_RESPONSE_HEADERS = HOP_BY_HOP | {
+    "content-encoding", "content-length", "server", "set-cookie", "x-powered-by",
+}
 
 
-class RequestForwarderError(Exception):
-    """Levée quand la transmission au backend échoue."""
-    pass
+class BackendError(Exception):
+    """Backend injoignable ou réponse inexploitable."""
+
+
+@dataclass(frozen=True)
+class BackendRequest:
+    method: str
+    target: str
+    headers: dict[str, str]
+
+
+@dataclass(frozen=True)
+class BackendResponse:
+    status: int
+    headers: list[list[str]]
+    cookies: list[str]
+    body: bytes
+
+
+def parse_meta(meta: dict, api_prefix: str) -> BackendRequest:
+    """Valide les métadonnées déchiffrées : elles restent des données non fiables."""
+    method, target, headers = meta.get("m"), meta.get("p"), meta.get("h", [])
+    if not isinstance(method, str) or not isinstance(target, str):
+        raise ProtocolError("invalid_request")
+    if method not in METHODS or len(target) > 16_384:
+        raise ProtocolError("invalid_request")
+    if not _TARGET.fullmatch(target) or "#" in target:
+        raise ProtocolError("invalid_request")
+
+    path = target.split("?", 1)[0]
+    if path != api_prefix and not path.startswith(api_prefix + "/"):
+        raise ProtocolError("path_not_allowed")
+    decoded = path
+    for _ in range(3):  # détecte aussi %252e%252e
+        if any(part in (".", "..") for part in re.split(r"[/\\;]", decoded)):
+            raise ProtocolError("path_not_allowed")
+        decoded = unquote(decoded)
+    if re.search(r"[\x00-\x1f\\]", decoded):
+        raise ProtocolError("path_not_allowed")
+
+    if not isinstance(headers, list) or len(headers) > 100:
+        raise ProtocolError("invalid_request")
+    accepted: dict[str, str] = {}
+    for item in headers:
+        if not isinstance(item, list) or len(item) != 2 or not all(
+            isinstance(part, str) for part in item
+        ):
+            raise ProtocolError("invalid_request")
+        name, value = item[0].lower(), item[1]
+        if not _HEADER_NAME.fullmatch(name) or re.search(r"[^\t\x20-\x7e\x80-\xff]", value):
+            raise ProtocolError("invalid_request")
+        if name not in RESERVED and not name.startswith(RESERVED_PREFIXES):
+            accepted[name] = value
+
+    stripped = target[len(api_prefix):]
+    return BackendRequest(method, stripped if stripped.startswith("/") else "/" + stripped, accepted)
 
 
 class RequestForwarder:
     """
-    Transmet les requêtes déchiffrées au backend applicatif
-    et retourne les réponses brutes.
-
-    Attributs :
-        __backend_url  (str)        : URL de base du backend
-        __timeout      (int)        : timeout des requêtes en secondes
-        __log_manager  (LogManager) : journalisation
-        __total_forwarded (int)     : compteur de requêtes transmises
-        __total_failed    (int)     : compteur d'échecs
+    Le préfixe d'API est retiré : /api/clients devient {BACKEND_URL}/clients.
+    Les redirections ne sont jamais suivies ici, pour ne pas laisser le backend
+    désigner une autre cible interne ; le navigateur s'en charge.
     """
 
-    def __init__(self, log_manager: LogManager):
-        """
-        Initialise RequestForwarder.
+    def __init__(self, settings: Settings):
+        self._settings = settings
+        parts = urlsplit(settings.backend_url)
+        self._origin = f"{parts.scheme}://{parts.netloc}"
+        self._base_path = parts.path
+        options = {}
+        if parts.scheme == "https":
+            options["cert_reqs"] = "CERT_REQUIRED"
+            if settings.backend_ca_file:
+                options["ca_certs"] = str(settings.backend_ca_file)
+        self._pool = urllib3.connection_from_url(
+            self._origin,
+            maxsize=settings.threads,
+            timeout=urllib3.Timeout(connect=5, read=settings.backend_timeout),
+            **options,
+        )
 
-        Paramètres :
-            log_manager (LogManager) : instance pour la journalisation.
-        """
-        self._backend_url = Settings.get("BACKEND_URL").rstrip('/')
-        self._timeout = Settings.get_int("request_timeout") \
-            if Settings.get("request_timeout") else 30
-        self._log_manager = log_manager
-        self._total_forwarded = 0
-        self._total_failed = 0
-
-    def forward(self, method: str, path: str,
-                body: bytes | None = None, headers: dict | None = None) -> tuple[bytes, int]:
-        """
-        Transmet une requête déchiffrée au backend et retourne la réponse.
-
-        Paramètres :
-            method  (str)   : méthode HTTP ('GET', 'POST', 'PUT', 'DELETE'...).
-            path    (str)   : chemin de la requête (ex: '/api/users').
-            body    (bytes) : corps de la requête déchiffré (optionnel pour GET).
-            headers (dict)  : headers HTTP à transmettre (optionnel).
-
-        Retourne :
-            tuple (response_body, status_code) :
-                - response_body (bytes) : réponse du backend.
-                - status_code   (int)   : code HTTP retourné par le backend.
-
-        Lève :
-            RequestForwarderError : si la transmission échoue.
-        """
-        target_url = f"{self._backend_url}{path}"
-        start_time = time.time()
-
+    def forward(self, req: BackendRequest, body: bytes, context: dict[str, str]) -> BackendResponse:
+        headers = {**req.headers, **context, "Accept-Encoding": "identity"}
+        response = None
         try:
-            # Construction de la requête vers le backend
-            req_headers = self._build_headers(headers)
-
-            req = urllib.request.Request(
-                url=target_url,
-                data=body if body else None,
-                method=method.upper(),
-                headers=req_headers
+            response = self._pool.urlopen(
+                req.method,
+                self._base_path + req.target,
+                body=body or None,
+                headers=headers,
+                redirect=False,
+                retries=False,
+                preload_content=False,
             )
-
-            with urllib.request.urlopen(req, timeout=self._timeout) as response:
-                response_body = response.read()
-                status_code = response.status
-
-            duration_ms = (time.time() - start_time) * 1000
-            self._total_forwarded += 1
-
-            self._log_manager.info(
-                component="RequestForwarder",
-                message=f"Requête transmise au backend",
-                details={
-                    "method":      method.upper(),
-                    "url":         target_url,
-                    "status":      status_code,
-                    "duration_ms": round(duration_ms, 2),
-                    "taille_réponse": f"{len(response_body)} octets"
-                }
+            limit = self._settings.max_response_bytes
+            data = response.read(limit + 1, decode_content=True)
+            if len(data) > limit:
+                raise BackendError("Réponse du backend trop volumineuse")
+            result = BackendResponse(
+                status=response.status,
+                headers=[
+                    [name, self._public_location(value) if name.lower() == "location" else value]
+                    for name, value in response.headers.items()
+                    if name.lower() not in DROPPED_RESPONSE_HEADERS
+                ],
+                cookies=response.headers.getlist("set-cookie"),
+                body=data,
             )
+            response.release_conn()
+            return result
+        except (urllib3.exceptions.HTTPError, OSError) as e:
+            raise BackendError(type(e).__name__) from e
+        finally:
+            # Une réponse lue en partie ne doit pas retourner dans le pool.
+            if response is not None and response.connection is not None:
+                response.close()
 
-            return response_body, status_code
-
-        except urllib.error.HTTPError as e:
-            # Le backend a répondu mais avec une erreur HTTP
-            # On retourne quand même la réponse — c'est le backend qui décide
-            self._total_forwarded += 1
-            error_body = e.read() if hasattr(e, 'read') else b''
-            return error_body, e.code
-
-        except urllib.error.URLError as e:
-            self._total_failed += 1
-            self._log_manager.error(
-                component="RequestForwarder",
-                message="Backend inaccessible",
-                details={
-                    "url":    target_url,
-                    "erreur": str(e.reason)
-                }
-            )
-            raise RequestForwarderError(
-                f"Backend inaccessible à {target_url} : {e.reason}\n"
-                f"Vérifiez que BACKEND_URL est correct dans .env "
-                f"et que votre application backend est démarrée."
-            ) from e
-
-        except Exception as e:
-            self._total_failed += 1
-            self._log_manager.error(
-                component="RequestForwarder",
-                message="Erreur inattendue lors de la transmission",
-                details={"erreur": str(e)}
-            )
-            raise RequestForwarderError(
-                f"Erreur inattendue lors de la transmission : {e}"
-            ) from e
-
-    def _build_headers(self, original_headers: dict | None = None) -> dict:
-        """
-        Construit les headers HTTP pour la requête vers le backend.
-        Méthode privée.
-
-        Ajoute un header X-SecureNav-Forwarded pour que le backend
-        sache que la requête a transité par le middleware SecureNav.
-
-        Paramètres :
-            original_headers (dict) : headers originaux de la requête.
-
-        Retourne :
-            dict : headers finaux à envoyer au backend.
-        """
-        headers = {
-            'Content-Type':           'application/json',
-            'X-SecureNav-Forwarded':  'true',
-            'X-SecureNav-Version':    '1.0',
-        }
-
-        # Transmission des headers originaux (sauf ceux liés au chiffrement)
-        excluded = {'content-length', 'transfer-encoding', 'x-securenav-encrypted'}
-        if original_headers:
-            for key, value in original_headers.items():
-                if key.lower() not in excluded:
-                    headers[key] = value
-
-        return headers
-
-    def get_stats(self) -> dict:
-        """
-        Retourne les statistiques de transmission.
-
-        Retourne :
-            dict : { 'forwarded', 'failed', 'success_rate' }
-        """
-        total = self._total_forwarded + self._total_failed
-        success_rate = (self._total_forwarded / total * 100) if total > 0 else 0.0
-        return {
-            'forwarded':    self._total_forwarded,
-            'failed':       self._total_failed,
-            'success_rate': round(success_rate, 2)
-        }
+    def _public_location(self, location: str) -> str:
+        """Réécrit une redirection interne vers son adresse publique."""
+        path = location.removeprefix(self._origin)
+        if not path.startswith("/") or path.startswith("//"):
+            return location
+        if self._base_path:
+            if not path.startswith(self._base_path + "/"):
+                return path
+            path = path[len(self._base_path):]
+        return self._settings.api_prefix + path

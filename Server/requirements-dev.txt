@@ -1,0 +1,6 @@
+-r requirements.txt
+-r requirements-optional.txt
+pytest>=9.2,<10
+playwright>=1.66,<2
+ruff
+pip-audit

@@ -1,53 +1,44 @@
 {
   "manifest_version": 3,
   "name": "SecureNav",
-  "version": "1.0.0",
-  "description": "Chiffrement AES-256 + RSA de tout le trafic HTTP",
-
-  "permissions": [
-    "storage",
-    "activeTab",
-    "scripting",
-    "webRequest"
-  ],
-
-  "host_permissions": [
-    "<all_urls>"
-  ],
-
+  "version": "2.0.0",
+  "description": "Chiffre de bout en bout les appels à l'API de l'entreprise (AES-256-GCM + RSA-OAEP).",
+  "minimum_chrome_version": "120",
+  "permissions": ["storage"],
+  "host_permissions": ["http://localhost/*"],
   "background": {
-    "service_worker": "background/service_worker.js",
-    "type": "module"
+    "service_worker": "background/service_worker.js"
   },
-
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["content/bridge.js"],
+      "matches": ["http://localhost/*"],
+      "js": ["config.js", "crypto/protocol.js", "content/bridge.js"],
       "run_at": "document_start",
+      "all_frames": true,
+      "match_origin_as_fallback": true,
       "world": "ISOLATED"
     },
     {
-      "matches": ["<all_urls>"],
-      "js": ["content/fetch_hook.js"],
+      "matches": ["http://localhost/*"],
+      "js": ["content/page_config.js", "content/page_hook.js"],
       "run_at": "document_start",
+      "all_frames": true,
+      "match_origin_as_fallback": true,
       "world": "MAIN"
     }
   ],
-
   "action": {
     "default_popup": "popup/popup.html",
     "default_title": "SecureNav",
     "default_icon": {
-      "16":  "icons/icon16.png",
-      "48":  "icons/icon48.png",
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     }
   },
-
   "icons": {
-    "16":  "icons/icon16.png",
-    "48":  "icons/icon48.png",
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   }
 }

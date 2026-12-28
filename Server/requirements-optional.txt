@@ -1,0 +1,4 @@
+# KMS_MODE=aws
+boto3>=1.45.9,<2
+# AI_LOGS_ENABLED=true
+anthropic>=2.25,<3

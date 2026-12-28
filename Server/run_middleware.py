@@ -1,16 +1,25 @@
+"""Démarre le middleware dans la console : python run_middleware.py"""
+
 import sys
-import os
 
-# Ajoute la racine du projet au chemin Python
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from middleware.config.settings import SettingsError
+from middleware.kms.key_provider import KeyProviderError
+from middleware.server import create_server
 
-# Lance le middleware
-from middleware.core.middleware_app import MiddlewareApp
 
-if __name__ == '__main__':
+def main() -> int:
     try:
-        middleware = MiddlewareApp()
-        middleware.setup()
-        middleware.run()
-    except Exception as e:
-        print(f"[ERREUR] {e}")
+        server = create_server()
+    except (SettingsError, KeyProviderError) as e:
+        print(f"[SecureNav] Démarrage impossible.\n{e}", file=sys.stderr)
+        return 1
+    print(f"[SecureNav] Middleware à l'écoute sur {server.bind_addr[0]}:{server.bind_addr[1]}")
+    try:
+        server.start()
+    except KeyboardInterrupt:
+        server.stop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

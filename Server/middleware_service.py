@@ -1,40 +1,53 @@
-import sys
+"""
+Service Windows du middleware (à lancer en administrateur) :
+
+    python middleware_service.py --startup auto install
+    python middleware_service.py start | stop | remove
+
+Le serveur tourne dans le processus du service : s'il échoue, le service
+s'arrête et Windows peut le relancer.
+"""
+
 import os
-import win32serviceutil
-import win32service
-import win32event
-import subprocess
+import sys
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, BASE_DIR)
+
+import servicemanager  # noqa: E402
+import win32service  # noqa: E402
+import win32serviceutil  # noqa: E402
+
 
 class SecureNavService(win32serviceutil.ServiceFramework):
     _svc_name_ = "SecureNavMiddleware"
     _svc_display_name_ = "SecureNav Middleware"
-    _svc_description_ = "Middleware de chiffrement SecureNav AES-256 + RSA-2048"
+    _svc_description_ = "Middleware de chiffrement applicatif SecureNav"
 
     def __init__(self, args):
-        win32serviceutil.ServiceFramework.__init__(self, args)
-        self.hWaitStop = win32event.CreateEvent(None, 0, 0, None)
-        self.process = None
+        super().__init__(args)
+        self._server = None
+        self._stopping = False
 
     def SvcStop(self):
-        self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
-        if self.process:
-            self.process.terminate()
-        win32event.SetEvent(self.hWaitStop)
+        self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING, waitHint=15000)
+        self._stopping = True
+        if self._server:
+            self._server.stop()
 
     def SvcDoRun(self):
-        os.chdir(r"C:\securenav")
-        env = os.environ.copy()
-        env["PYTHONPATH"] = r"C:\securenav"
-        
-        with open(r"C:\securenav\service_log.txt", "w") as log:
-            self.process = subprocess.Popen(
-                [sys.executable, r"C:\securenav\run_middleware.py"],
-                cwd=r"C:\securenav",
-                env=env,
-                stdout=log,
-                stderr=log
-            )
-        win32event.WaitForSingleObject(self.hWaitStop, win32event.INFINITE)
+        os.chdir(BASE_DIR)
+        from middleware.server import create_server
 
-if __name__ == '__main__':
+        try:
+            self._server = create_server()
+            self._server.prepare()
+        except Exception as e:
+            servicemanager.LogErrorMsg(f"SecureNav : démarrage impossible.\n{e}")
+            raise
+        if not self._stopping:
+            self._server.serve()
+
+
+if __name__ == "__main__":
     win32serviceutil.HandleCommandLine(SecureNavService)
