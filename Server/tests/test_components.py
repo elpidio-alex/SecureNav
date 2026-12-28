@@ -36,6 +36,12 @@ def test_production_is_the_default(production):
     {"ALLOWED_ORIGINS": "*"},
     {"ALLOWED_ORIGINS": "http://a.test"},
     {"ALLOWED_ORIGINS": "https://a.test/"},
+    {"ALLOWED_ORIGINS": "https://A.test"},
+    {"ALLOWED_ORIGINS": "https://a.test:443"},
+    {"ALLOWED_ORIGINS": "https://a.test:abc"},
+    {"BACKEND_URL": "http://127.0.0.1:abc"},
+    {"TLS_CERT_FILE": "", "TLS_KEY_FILE": "", "TLS_TERMINATED_UPSTREAM": "true",
+     "MIDDLEWARE_HOST": "127.0.0.1"},
     {"BACKEND_URL": "http://10.0.0.5:3000"},
     {"BACKEND_URL": "ftp://x"},
     {"API_PREFIX": "/"},
@@ -119,6 +125,21 @@ def test_aws_kms(private_key):
     assert provider.decrypt_secret(provider.active_kid, encrypted) == b"s" * 32
     with pytest.raises(ProtocolError):
         provider.decrypt_secret(provider.active_kid, b"\1" * 256)
+
+
+def test_wrong_secret_size_never_reaches_the_key_service(private_key):
+    provider, calls = KeyProvider(), []
+    provider.add(private_key.public_key(), calls.append)
+    with pytest.raises(ProtocolError, match="decryption_failed"):
+        provider.decrypt_secret(provider.active_kid, b"court")
+    assert not calls
+
+
+def test_generate_keys_reads_the_env_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(generate_keys, "read_env", lambda: {"RSA_PRIVATE_KEY_PASSPHRASE": "phrase"})
+    path = tmp_path / "k.pem"
+    monkeypatch.setattr("sys.argv", ["generate_keys.py", "--bits", "2048", "--out", str(path)])
+    assert generate_keys.main() == 0 and b"ENCRYPTED" in path.read_bytes()
 
 
 # ── Protections ──────────────────────────────────────────────────────────────

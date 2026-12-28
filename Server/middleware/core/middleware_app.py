@@ -36,6 +36,7 @@ from shared_crypto.exceptions import ProtocolError
 
 FRAME_TYPE = "application/octet-stream"
 FRAME_OVERHEAD = 128 * 1024  # métadonnées et en-tête de trame
+SECURITY_LOGS_PER_MINUTE = 60  # par adresse IP ; les compteurs restent exacts
 ERROR_STATUS = {
     "rate_limited": 429,
     "overloaded": 503,
@@ -54,6 +55,8 @@ class MiddlewareApp:
         self._forwarder = RequestForwarder(settings)
         self._replay = ReplayGuard(settings.max_clock_skew)
         self._limiter = RateLimiter(settings.rate_limit_per_minute)
+        # Un client ne doit pas pouvoir noyer ses traces en remplissant le journal.
+        self._log_limiter = RateLimiter(SECURITY_LOGS_PER_MINUTE)
         self._ai = AILogSender(settings, self.logs)
         self._ai_lock = threading.Lock()
         self._counters: Counter[str] = Counter()
@@ -83,6 +86,11 @@ class MiddlewareApp:
         with self._counters_lock:
             self._counters[name] += 1
 
+    def _report(self, event: str, client: str, **details):
+        self._count(event)
+        if self._log_limiter.allow(client):
+            self.logs.security(event, client_ip=client, **details)
+
     def _client_ip(self) -> str:
         peer = request.remote_addr or "unknown"
         if peer in self.settings.trusted_proxies:
@@ -99,15 +107,12 @@ class MiddlewareApp:
             return None
         origin = request.headers.get("Origin")
         if origin and origin not in self.settings.allowed_origins:
-            self.logs.security(
-                "origin_refused", client_ip=self._client_ip(), origin=origin[:200]
-            )
+            self._report("origin_refused", self._client_ip(), origin=origin[:200])
             return self._error("origin_refused", 403)
         path = request.path
         if path == self.settings.api_prefix or path.startswith(self.settings.api_prefix + "/"):
             if request.method != "OPTIONS":
-                self._count("cleartext_refused")
-                self.logs.security("cleartext_refused", client_ip=self._client_ip())
+                self._report("cleartext_refused", self._client_ip())
             return self._error("encryption_required", 426)
         return None
 
@@ -137,8 +142,7 @@ class MiddlewareApp:
 
     def _on_protocol_error(self, error: ProtocolError) -> Response:
         client = self._client_ip()
-        self._count(error.code)
-        self.logs.security(error.code, client_ip=client)
+        self._report(error.code, client)
         if error.code not in ("rate_limited", "overloaded", "unknown_key", "stale_request"):
             self._limiter.penalize(client)
         return self._error(error.code, ERROR_STATUS.get(error.code, 400))
@@ -197,7 +201,6 @@ class MiddlewareApp:
         context = {name: request.headers[name] for name in BROWSER_HEADERS if name in request.headers}
         context.update({
             "X-Forwarded-For": client,
-            "X-Forwarded-Host": request.host,
             "X-Forwarded-Proto": "https" if self.settings.served_over_https else "http",
             "X-SecureNav-Forwarded": "true",
         })
@@ -239,7 +242,7 @@ class MiddlewareApp:
         given = request.headers.get("Authorization", "").encode("utf-8", "replace")
         if not hmac.compare_digest(given, expected):
             self._limiter.penalize(client)
-            self.logs.security("admin_refused", client_ip=client)
+            self._report("admin_refused", client)
             return self._error("unauthorized", 401)
         return None
 

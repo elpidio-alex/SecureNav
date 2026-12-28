@@ -27,14 +27,14 @@ class KeyProviderError(Exception):
 
 class KeyProvider:
     def __init__(self):
-        self._decryptors: dict[bytes, Callable[[bytes], bytes]] = {}
+        self._keys: dict[bytes, tuple[int, Callable[[bytes], bytes]]] = {}
         self.active_spki = b""
 
     def add(self, public_key, decrypt: Callable[[bytes], bytes]):
         if not isinstance(public_key, RSAPublicKey) or public_key.key_size < MIN_KEY_BITS:
             raise KeyProviderError(f"Une clé RSA d'au moins {MIN_KEY_BITS} bits est requise")
         spki = spki_bytes(public_key)
-        self._decryptors[key_id(spki)] = decrypt
+        self._keys[key_id(spki)] = (public_key.key_size // 8, decrypt)
         self.active_spki = self.active_spki or spki
 
     @property
@@ -42,9 +42,11 @@ class KeyProvider:
         return key_id(self.active_spki)
 
     def decrypt_secret(self, kid: bytes, encrypted: bytes) -> bytes:
-        decrypt = self._decryptors.get(kid)
-        if decrypt is None:
+        if kid not in self._keys:
             raise ProtocolError("unknown_key")
+        size, decrypt = self._keys[kid]
+        if len(encrypted) != size:  # évite un appel AWS inutile et facturé
+            raise ProtocolError("decryption_failed")
         return decrypt(encrypted)
 
 

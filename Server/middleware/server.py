@@ -3,7 +3,7 @@
 import ssl
 
 from cheroot import errors
-from cheroot.server import HTTPConnection
+from cheroot.server import HeaderReader, HTTPConnection, HTTPRequest
 from cheroot.ssl.builtin import BuiltinSSLAdapter
 from cheroot.wsgi import Server
 
@@ -30,7 +30,22 @@ class TLSAdapter(BuiltinSSLAdapter):
             raise errors.FatalSSLAlert(*e.args) from e
 
 
-class TLSConnection(HTTPConnection):
+class StrictHeaderReader(HeaderReader):
+    """Ignore X_Forwarded_For, que WSGI confondrait avec X-Forwarded-For."""
+
+    def _allow_header(self, key_name: bytes) -> bool:
+        return super()._allow_header(key_name) and b"_" not in key_name
+
+
+class Request(HTTPRequest):
+    header_reader = StrictHeaderReader()
+
+
+class Connection(HTTPConnection):
+    RequestHandlerClass = Request
+
+
+class TLSConnection(Connection):
     def communicate(self):
         if not self.ssl_env:
             try:
@@ -57,6 +72,7 @@ def create_server(settings: Settings | None = None) -> Server:
     )
     server.max_request_header_size = 64 * 1024
     server.max_request_body_size = settings.max_body_bytes + FRAME_OVERHEAD
+    server.ConnectionClass = Connection
     if settings.tls_enabled:
         adapter = TLSAdapter(str(settings.tls_cert_file), str(settings.tls_key_file))
         adapter.context.minimum_version = ssl.TLSVersion.TLSv1_2

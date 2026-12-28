@@ -81,7 +81,9 @@ def parse_meta(meta: dict, api_prefix: str) -> BackendRequest:
         name, value = item[0].lower(), item[1]
         if not _HEADER_NAME.fullmatch(name) or re.search(r"[^\t\x20-\x7e\x80-\xff]", value):
             raise ProtocolError("invalid_request")
-        if name not in RESERVED and not name.startswith(RESERVED_PREFIXES):
+        # Beaucoup de backends confondent X_Forwarded_For et X-Forwarded-For : un nom
+        # avec « _ » permettrait de falsifier un en-tête réservé.
+        if "_" not in name and name not in RESERVED and not name.startswith(RESERVED_PREFIXES):
             accepted[name] = value
 
     stripped = target[len(api_prefix):]

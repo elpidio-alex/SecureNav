@@ -35,7 +35,8 @@ def origin(value: str) -> str:
         raise argparse.ArgumentTypeError(f"'{value}' : https:// est obligatoire")
     # Même forme que location.origin : hôte en minuscules, port par défaut omis.
     default = {"https": 443, "http": 80}[parts.scheme]
-    return f"{parts.scheme}://{parts.hostname}" + (f":{port}" if port and port != default else "")
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    return f"{parts.scheme}://{host}" + (f":{port}" if port and port != default else "")
 
 
 def fingerprint(value: str) -> str:
@@ -45,8 +46,8 @@ def fingerprint(value: str) -> str:
 
 
 def match_pattern(value: str) -> str:
-    parts = urlsplit(value)
-    return f"{parts.scheme}://{parts.hostname}/*"
+    # Les motifs de Chrome ignorent le port ; l'extension le vérifie elle-même.
+    return re.sub(r":\d+$", "", value) + "/*"
 
 
 def build(server_url: str, page_origins: list[str], pins: list[str], api_prefix: str, out: Path):

@@ -16,8 +16,9 @@ trames est décrit dans `Server/shared_crypto/protocol.py`.
 | Retour forcé au clair | Échec côté extension, erreur 426 côté serveur |
 | Requête forgée par un autre site (CSRF) | Origines déclarées et contrôle CORS préalable |
 | Sortie du préfixe d'API, SSRF | Chemin validé, redirections non suivies |
-| Usurpation d'IP ou d'en-têtes | En-têtes réservés filtrés |
+| Usurpation d'IP, d'hôte ou d'en-têtes | En-têtes réservés et noms avec « _ » filtrés, hôte du client non transmis |
 | Force brute, saturation | Débit limité par IP, tailles bornées |
+| Journal noyé pour effacer des traces | Entrées de sécurité limitées par IP, compteurs exacts |
 | Fuite par les journaux | Ni corps, ni en-têtes, ni paramètres d'URL |
 
 ## Limites connues

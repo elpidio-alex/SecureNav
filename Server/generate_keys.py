@@ -13,7 +13,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from middleware.config.settings import BASE_DIR
+from middleware.config.settings import BASE_DIR, read_env
 from shared_crypto.protocol import spki_bytes
 
 
@@ -23,10 +23,14 @@ def main() -> int:
     parser.add_argument("--out", type=Path, default=BASE_DIR / "keys" / "private_key.pem")
     parser.add_argument("--show", action="store_true", help="affiche l'empreinte d'une clé existante")
     args = parser.parse_args()
-    passphrase = os.environ.get("RSA_PRIVATE_KEY_PASSPHRASE", "").encode()
+    passphrase = (read_env().get("RSA_PRIVATE_KEY_PASSPHRASE") or "").strip().encode()
 
     if args.show:
-        key = serialization.load_pem_private_key(args.out.read_bytes(), passphrase or None)
+        try:
+            key = serialization.load_pem_private_key(args.out.read_bytes(), passphrase or None)
+        except (OSError, TypeError, ValueError) as e:
+            print(f"Clé illisible ({args.out}) : {e}", file=sys.stderr)
+            return 1
     else:
         key = rsa.generate_private_key(public_exponent=65537, key_size=args.bits)
         pem = key.private_bytes(

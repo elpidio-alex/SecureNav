@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from dotenv import dotenv_values
 
 BASE_DIR = Path(__file__).resolve().parents[2]
+DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 class SettingsError(Exception):
@@ -30,13 +31,32 @@ def is_loopback(host: str | None) -> bool:
         return False
 
 
+def read_env() -> dict[str, str | None]:
+    """Fichier .env, complété par les variables d'environnement, prioritaires."""
+    return {**dotenv_values(BASE_DIR / ".env"), **os.environ}
+
+
+def _port(url: str) -> int | None:
+    """Port d'une URL, ou -1 s'il est invalide."""
+    try:
+        return urlsplit(url).port
+    except ValueError:
+        return -1
+
+
 def _origin(value: str) -> str:
-    parts = urlsplit(value)
-    if parts.scheme not in ("http", "https") or not parts.hostname or value != (
-        f"{parts.scheme}://{parts.netloc}"
+    """Exige la forme exacte envoyée par le navigateur, sinon rien ne correspondrait."""
+    parts, port = urlsplit(value), _port(value)
+    if (
+        parts.scheme not in DEFAULT_PORTS
+        or not parts.hostname
+        or parts.username is not None
+        or value != f"{parts.scheme}://{parts.netloc.lower()}"
+        or port in (-1, DEFAULT_PORTS[parts.scheme])
     ):
         raise SettingsError(
-            f"ALLOWED_ORIGINS : '{value}' invalide (attendu : https://hote[:port], sans chemin)"
+            f"ALLOWED_ORIGINS : '{value}' invalide (attendu : https://hote[:port], en "
+            "minuscules, sans chemin ni port par défaut)"
         )
     return value
 
@@ -79,7 +99,7 @@ class Settings:
     @classmethod
     def load(cls, env: Mapping[str, str | None] | None = None) -> "Settings":
         if env is None:
-            env = {**dotenv_values(BASE_DIR / ".env"), **os.environ}
+            env = read_env()
 
         def text(key: str, default: str = "") -> str:
             return (env.get(key) or default).strip()
@@ -160,7 +180,7 @@ class Settings:
     def _validate(self):
         errors = []
         backend = urlsplit(self.backend_url)
-        if backend.scheme not in ("http", "https") or not backend.hostname:
+        if backend.scheme not in DEFAULT_PORTS or not backend.hostname or _port(self.backend_url) == -1:
             errors.append("BACKEND_URL doit être une URL http(s)")
         if backend.query or backend.fragment or backend.username:
             errors.append("BACKEND_URL ne doit contenir ni identifiants, ni paramètres")
@@ -190,6 +210,11 @@ class Settings:
                 )
             if self.tls_terminated_upstream and not self.tls_enabled and not is_loopback(self.host):
                 errors.append("TLS_TERMINATED_UPSTREAM impose MIDDLEWARE_HOST=127.0.0.1")
+            if self.tls_terminated_upstream and not self.trusted_proxies:
+                errors.append(
+                    "TLS_TERMINATED_UPSTREAM impose TRUSTED_PROXIES (ex. 127.0.0.1), sinon tous "
+                    "les clients partagent la même limite de débit"
+                )
             if not self.allowed_origins:
                 errors.append("ALLOWED_ORIGINS est obligatoire en production")
             if any(not o.startswith("https://") for o in self.allowed_origins):

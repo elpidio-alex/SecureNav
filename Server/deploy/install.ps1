@@ -19,6 +19,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Lancé avec « powershell -File », une liste arrive en un seul texte.
+$AllowFrom = @($AllowFrom -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $root = Split-Path -Parent $PSScriptRoot
 $service = 'SecureNavMiddleware'
 $account = "NT SERVICE\$service"
@@ -34,6 +36,10 @@ Set-Location $root
 if (-not (Test-Path '.env')) { throw 'Copiez .env.example vers .env et complétez-le.' }
 
 if (-not (Test-Path $venvPython)) { Invoke-Native $Python @('-m', 'venv', 'venv') }
+$base = & $venvPython -c 'import sys; print(sys.base_prefix)'
+if ($base -like "$env:SystemDrive\Users\*") {
+    throw "Python est installé pour un seul utilisateur ($base) : le service n'y aurait pas accès. Réinstallez-le pour tous les utilisateurs, puis supprimez le dossier venv."
+}
 Invoke-Native $venvPython @('-m', 'pip', 'install', '--quiet', '-r', 'requirements.txt')
 
 # Valide la configuration avant de toucher au système.
@@ -50,7 +56,6 @@ if (Get-Service $service -ErrorAction SilentlyContinue) { Stop-Service $service 
 
 # pythonservice.exe est lancé depuis venv\ et doit y trouver les DLL de Python,
 # absentes d'un environnement virtuel.
-$base = & $venvPython -c 'import sys; print(sys.base_prefix)'
 Copy-Item (Join-Path $base 'python3*.dll'), (Join-Path $base 'vcruntime140*.dll') 'venv' -Force
 Copy-Item 'venv\Lib\site-packages\pywin32_system32\pywintypes*.dll' 'venv' -Force
 
@@ -62,6 +67,8 @@ if (Get-Service $service -ErrorAction SilentlyContinue) {
 
 # Compte virtuel sans privilège, au lieu de LocalSystem.
 Invoke-Native 'sc.exe' @('config', $service, 'obj=', $account)
+# Relance aussi quand le service s'arrête de lui-même sur une erreur.
+Invoke-Native 'sc.exe' @('failureflag', $service, '1')
 Invoke-Native 'sc.exe' @('failure', $service, 'reset=', '86400', 'actions=', 'restart/5000/restart/30000/restart/60000')
 
 # Lecture seule sur le code et les clés, écriture sur les seuls journaux.

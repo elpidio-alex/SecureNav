@@ -41,6 +41,7 @@ def tls_server(tmp_path, private_key):
         "TLS_KEY_FILE": str(tmp_path / "key.pem"),
         "RSA_PRIVATE_KEY_PATH": str(tmp_path / "key.pem"),
         "ALLOWED_ORIGINS": "https://a.test",
+        "TRUSTED_PROXIES": "127.0.0.1",
         "LOG_DIR": str(tmp_path / "logs"),
     }))
     server.prepare()
@@ -49,8 +50,9 @@ def tls_server(tmp_path, private_key):
     server.stop()
 
 
-def health(port, context):
-    request = b"GET /securenav/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+def health(port, context, path=b"/securenav/health", header=b"Accept: */*"):
+    request = b"GET " + path + b" HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+    request += header + b"\r\n\r\n"
     with socket.create_connection(("127.0.0.1", port), timeout=10) as raw:
         with context.wrap_socket(raw, server_hostname="localhost") as tls:
             tls.sendall(request)
@@ -77,6 +79,14 @@ def test_plain_http_is_refused_and_server_survives(tls_server):
         except ConnectionError:
             pass
     assert health(port, context).startswith(b"HTTP/1.1 200")
+
+
+def test_underscore_header_cannot_forge_the_client_ip(tls_server, tmp_path):
+    port, context = tls_server
+    for name in (b"X_Forwarded_For: 6.6.6.6", b"X-Forwarded-For: 7.7.7.7"):
+        assert health(port, context, b"/api/x", name).startswith(b"HTTP/1.1 426")
+    log = (tmp_path / "logs" / "middleware.log").read_text(encoding="utf-8")
+    assert "6.6.6.6" not in log and "7.7.7.7" in log
 
 
 def test_old_tls_is_refused(tls_server):

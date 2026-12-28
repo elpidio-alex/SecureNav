@@ -40,11 +40,12 @@ def test_page_cannot_forge_reserved_headers(client, backend):
     client.call(headers=[
         ("Cookie", "admin=1"), ("X-Forwarded-For", "1.2.3.4"), ("Host", "evil"),
         ("X-Real-IP", "1.2.3.4"), ("Origin", "https://evil"), ("Transfer-Encoding", "chunked"),
-        ("X-SecureNav-Forwarded", "faux"),
-    ])
+        ("X-SecureNav-Forwarded", "faux"), ("X_Forwarded_For", "1.2.3.4"),
+    ], Host="evil.test")
     sent = {name.lower(): value for name, value in backend.received[0][2].items()}
     assert "cookie" not in sent and "x-real-ip" not in sent and "transfer-encoding" not in sent
     assert sent["x-forwarded-for"] == "127.0.0.1" and sent["origin"] == ORIGIN
+    assert "evil" not in str(sent) and "1.2.3.4" not in str(sent)
     assert sent["host"] != "evil" and sent["x-securenav-forwarded"] == "true"
 
 
@@ -211,6 +212,16 @@ def test_logs_contain_no_sensitive_data(client):
     assert "Requête traitée" in log
     assert not any(word in log for word in ("PARAMETRE", "CORPS", "ENTETE", "COOKIE"))
     assert ADMIN_TOKEN not in log
+
+
+def test_logs_cannot_be_flooded(client):
+    for _ in range(300):
+        client.http.get("/api/x")
+    assert client.app.logs.path.read_text(encoding="utf-8").count("cleartext_refused") <= 65
+    stats = client.http.get(
+        "/securenav/stats", headers={"Authorization": f"Bearer {ADMIN_TOKEN}"}
+    ).get_json()
+    assert stats["counters"]["cleartext_refused"] == 300
 
 
 def test_ai_analysis_hides_ip_addresses(client):
